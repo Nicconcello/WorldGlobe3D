@@ -47,7 +47,6 @@
 | :---: | :---: | :---: | :---: |
 | ![Globo](screenshots/home.png) | ![Ricerca](screenshots/search.png) | ![Stats](screenshots/stats.png) | ![Widget](screenshots/widget.png) |
 
-> *Nota: inserisci gli screenshot della tua app nella cartella `screenshots/` per visualizzare le anteprime in questa tabella.*
 
 ---
 
