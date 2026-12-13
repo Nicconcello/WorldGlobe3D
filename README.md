@@ -45,7 +45,7 @@
 
 | Globo 3D Interattivo | Ricerca & Diario Città | Statistiche Continenti | Home Screen Widget |
 | :---: | :---: | :---: | :---: |
-| ![Globo](screenshots/home.png) | ![Ricerca](screenshots/search.png) | ![Stats](screenshots/stats.png) | ![Widget](screenshots/widget.png) |
+| ![Globo](screenshots/Globo.jpeg) | ![Ricerca](screenshots/search.png) | ![Stats](screenshots/stats.png) | ![Widget](screenshots/widget.png) |
 
 
 ---
