@@ -211,8 +211,10 @@ fun WorldGlobeCanvas(
             }
         }
 
-        // 3. Poligoni dei paesi
-        val path = Path()
+        // 3. Poligoni dei paesi (Passata 1: riempimenti, Passata 2: confini)
+        val unvisitedPaths = ArrayList<Path>()
+        val visitedItems = ArrayList<Pair<Path, Color>>()
+
         for (country in countries) {
             val isVisited = country.iso in paesiVisitati
             val fillColor = if (isVisited) {
@@ -224,27 +226,53 @@ fun WorldGlobeCanvas(
             } else {
                 Color(0xFF1E293B)
             }
-            val borderColor = if (isVisited) fillColor.copy(alpha = 0.85f) else Color(0xFF475569)
+
             for (ring in country.polygons) {
-                path.reset()
+                val polyPath = Path()
                 var started = false
                 var visibleCount = 0
                 for ((lon, lat) in ring) {
                     val (px, py, z) = project(lat, lon)
                     if (z > -0.05f) visibleCount++
                     if (!started) {
-                        path.moveTo(px, py)
+                        polyPath.moveTo(px, py)
                         started = true
                     } else {
-                        path.lineTo(px, py)
+                        polyPath.lineTo(px, py)
                     }
                 }
                 if (visibleCount > 1) {
-                    path.close()
-                    drawPath(path, color = fillColor)
-                    drawPath(path, color = borderColor, style = Stroke(width = 1.2f))
+                    polyPath.close()
+                    if (isVisited) {
+                        visitedItems.add(Pair(polyPath, fillColor))
+                    } else {
+                        unvisitedPaths.add(polyPath)
+                    }
                 }
             }
+        }
+
+        // Passata 1: disegna tutti i riempimenti
+        for (polyPath in unvisitedPaths) {
+            drawPath(polyPath, color = Color(0xFF1E293B))
+        }
+        for ((polyPath, fillColor) in visitedItems) {
+            drawPath(polyPath, color = fillColor)
+        }
+
+        // Passata 2: disegna tutti i confini sopra i riempimenti
+        val unvisitedStroke = Stroke(width = 1.1f, join = StrokeJoin.Round)
+        val visitedStroke = Stroke(width = 1.5f, join = StrokeJoin.Round)
+
+        for (polyPath in unvisitedPaths) {
+            drawPath(polyPath, color = Color(0xFF475569), style = unvisitedStroke)
+        }
+        for ((polyPath, _) in visitedItems) {
+            drawPath(
+                polyPath,
+                color = Color(0xFF0A1628).copy(alpha = 0.85f),
+                style = visitedStroke
+            )
         }
 
         // 4. Bordo esterno del globo
