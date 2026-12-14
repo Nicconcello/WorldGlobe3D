@@ -1,342 +1,314 @@
-package com.example.worldglobe3d
+package com.example.worldglobe3d.ui.theme
 
-import android.app.PendingIntent
-import android.appwidget.AppWidgetManager
-import android.appwidget.AppWidgetProvider
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.RadialGradient
-import android.graphics.Shader
-import android.widget.RemoteViews
-import com.example.worldglobe3d.data.local.AppDatabase
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import com.example.worldglobe3d.data.local.Citta
 import org.json.JSONArray
-import java.util.Locale
-import kotlin.math.cos
-import kotlin.math.hypot
-import kotlin.math.sin
+import kotlin.math.*
 
-class TravelWidgetProvider : AppWidgetProvider() {
+data class CountryShape(
+    val iso: String,
+    val polygons: List<List<Pair<Float, Float>>> // Pair(lon, lat)
+)
 
-    override fun onUpdate(
-        context: Context,
-        appWidgetManager: AppWidgetManager,
-        appWidgetIds: IntArray
-    ) {
-        for (appWidgetId in appWidgetIds) {
-            aggiornaSingoloWidget(context, appWidgetManager, appWidgetId)
+fun loadCountriesFromAssets(context: Context): List<CountryShape> {
+    return try {
+        val jsonStr = context.assets.open("countries.json").bufferedReader().use { it.readText() }
+        val array = JSONArray(jsonStr)
+        val result = ArrayList<CountryShape>(array.length())
+        for (i in 0 until array.length()) {
+            val obj = array.getJSONObject(i)
+            val iso = obj.getString("iso")
+            val polysJson = obj.getJSONArray("polys")
+            val polys = ArrayList<List<Pair<Float, Float>>>(polysJson.length())
+            for (p in 0 until polysJson.length()) {
+                val ringJson = polysJson.getJSONArray(p)
+                val ring = ArrayList<Pair<Float, Float>>(ringJson.length())
+                for (k in 0 until ringJson.length()) {
+                    val pt = ringJson.getJSONArray(k)
+                    ring.add(Pair(pt.getDouble(0).toFloat(), pt.getDouble(1).toFloat()))
+                }
+                polys.add(ring)
+            }
+            result.add(CountryShape(iso, polys))
+        }
+        result
+    } catch (_: Exception) {
+        emptyList()
+    }
+}
+
+// Algoritmo Ray-Casting per verificare se (lon, lat) cade dentro un poligono
+private fun isPointInPolygon(lon: Float, lat: Float, ring: List<Pair<Float, Float>>): Boolean {
+    var inside = false
+    var j = ring.size - 1
+    for (i in ring.indices) {
+        val xi = ring[i].first
+        val yi = ring[i].second
+        val xj = ring[j].first
+        val yj = ring[j].second
+
+        val intersect = ((yi > lat) != (yj > lat)) &&
+                (lon < (xj - xi) * (lat - yi) / ((yj - yi).takeIf { it != 0f } ?: 1e-7f) + xi)
+        if (intersect) inside = !inside
+        j = i
+    }
+    return inside
+}
+
+private fun findCountryAt(lat: Float, lon: Float, countries: List<CountryShape>): String? {
+    for (country in countries) {
+        for (ring in country.polygons) {
+            if (isPointInPolygon(lon, lat, ring)) {
+                return country.iso
+            }
+        }
+    }
+    return null
+}
+
+@Composable
+fun WorldGlobeCanvas(
+    countries: List<CountryShape>,
+    paesiVisitati: Set<String>,
+    cittaVisitate: List<Citta>,
+    targetLocation: Pair<Double, Double>?,
+    mappaCaloreAttiva: Boolean = false,
+    votiPaesi: Map<String, Int?> = emptyMap(),
+    onCountryClick: (String) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    var yaw by remember { mutableFloatStateOf(-0.22f) }
+    var pitch by remember { mutableFloatStateOf(0.65f) }
+    var zoom by remember { mutableFloatStateOf(1.0f) }
+
+    val currentCountries by rememberUpdatedState(countries)
+    val currentOnCountryClick by rememberUpdatedState(onCountryClick)
+
+    LaunchedEffect(targetLocation) {
+        targetLocation?.let { (lat, lon) ->
+            yaw = -Math.toRadians(lon).toFloat()
+            pitch = Math.toRadians(lat).toFloat().coerceIn(-1.35f, 1.35f)
+            zoom = zoom.coerceAtLeast(1.4f)
         }
     }
 
-    companion object {
-        private data class CountryPolygons(
-            val iso: String,
-            val polygons: List<FloatArray>
+    Canvas(
+        modifier = modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                detectTransformGestures { _, pan, gestureZoom, _ ->
+                    zoom = (zoom * gestureZoom).coerceIn(0.75f, 4.5f)
+                    val sensitivity = 0.0045f / zoom
+                    yaw += pan.x * sensitivity
+                    pitch = (pitch + pan.y * sensitivity).coerceIn(-1.45f, 1.45f)
+                }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val radius = min(size.width, size.height) * 0.42f * zoom
+
+                    // Coordinate normalizzate sulla sfera [-1, 1]
+                    val x1 = (offset.x - cx) / radius
+                    val y2 = -(offset.y - cy) / radius
+                    val r2 = x1 * x1 + y2 * y2
+
+                    // Se il tocco è dentro il cerchio del globo
+                    if (r2 <= 1f) {
+                        val z2 = sqrt(1f - r2)
+                        val cosPitch = cos(pitch)
+                        val sinPitch = sin(pitch)
+                        val cosYaw = cos(yaw)
+                        val sinYaw = sin(yaw)
+
+                        // Rotazione inversa X (-pitch)
+                        val y0 = y2 * cosPitch + z2 * sinPitch
+                        val z1 = -y2 * sinPitch + z2 * cosPitch
+
+                        // Rotazione inversa Y (-yaw)
+                        val x0 = x1 * cosYaw - z1 * sinYaw
+                        val z0 = x1 * sinYaw + z1 * cosYaw
+
+                        val latDeg = Math.toDegrees(asin(y0.coerceIn(-1f, 1f)).toDouble()).toFloat()
+                        val lonDeg = Math.toDegrees(atan2(x0, z0).toDouble()).toFloat()
+
+                        findCountryAt(latDeg, lonDeg, currentCountries)?.let { iso ->
+                            currentOnCountryClick(iso)
+                        }
+                    }
+                }
+            }
+    ) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val radius = min(size.width, size.height) * 0.42f * zoom
+
+        val cosYaw = cos(yaw)
+        val sinYaw = sin(yaw)
+        val cosPitch = cos(pitch)
+        val sinPitch = sin(pitch)
+
+        fun project(latDeg: Float, lonDeg: Float): Triple<Float, Float, Float> {
+            val lat = Math.toRadians(latDeg.toDouble()).toFloat()
+            val lon = Math.toRadians(lonDeg.toDouble()).toFloat()
+            val cosLat = cos(lat)
+
+            val x0 = cosLat * sin(lon)
+            val y0 = sin(lat)
+            val z0 = cosLat * cos(lon)
+
+            val x1 = x0 * cosYaw + z0 * sinYaw
+            val z1 = -x0 * sinYaw + z0 * cosYaw
+
+            val y2 = y0 * cosPitch - z1 * sinPitch
+            val z2 = y0 * sinPitch + z1 * cosPitch
+
+            return Triple(cx + x1 * radius, cy - y2 * radius, z2)
+        }
+
+        // 1. Sfera Oceano
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xFF1E3A5F), Color(0xFF0A1628)),
+                center = Offset(cx - radius * 0.25f, cy - radius * 0.25f),
+                radius = radius * 1.25f
+            ),
+            radius = radius,
+            center = Offset(cx, cy)
         )
 
-        @Volatile
-        private var cachedCountries: List<CountryPolygons>? = null
-
-        fun aggiornaTuttiIWidget(context: Context) {
-            val appWidgetManager = AppWidgetManager.getInstance(context)
-            val componentName = ComponentName(context, TravelWidgetProvider::class.java)
-            val ids = appWidgetManager.getAppWidgetIds(componentName)
-            for (id in ids) {
-                aggiornaSingoloWidget(context, appWidgetManager, id)
-            }
-        }
-
-        private fun aggiornaSingoloWidget(
-            context: Context,
-            appWidgetManager: AppWidgetManager,
-            appWidgetId: Int
-        ) {
-            CoroutineScope(Dispatchers.IO).launch {
-                try {
-                    val dao = AppDatabase.getDatabase(context).travelDao()
-                    val statsContinenti = dao.getStatistichePerContinente()
-                    val totalePaesi = statsContinenti.sumOf { it.totale }
-                    val paesiVisitati = statsContinenti.sumOf { it.visitati }
-                    val numCitta = dao.osservaCittaVisitate().first().size
-                    val codiciVisitati = dao.osservaCodiciPaesiVisitati()
-                        .first()
-                        .map { it.trim().uppercase(Locale.ROOT) }
-                        .toSet()
-
-                    val percentuale = if (totalePaesi > 0) {
-                        (paesiVisitati.toFloat() / totalePaesi) * 100f
-                    } else 0f
-
-                    val views = RemoteViews(context.packageName, R.layout.widget_travel_stats)
-                    views.setImageViewBitmap(
-                        R.id.iv_widget_globe,
-                        creaBitmapGlobo3D(
-                            context = context,
-                            size = 360,
-                            visitedIsoCodes = codiciVisitati
-                        )
-                    )
-                    views.setTextViewText(R.id.tv_widget_paesi, paesiVisitati.toString())
-                    views.setTextViewText(R.id.tv_widget_citta, numCitta.toString())
-                    views.setTextViewText(
-                        R.id.tv_widget_mondo,
-                        String.format(Locale.getDefault(), "%.1f%%", percentuale)
-                    )
-
-                    val intent = Intent(context, MainActivity::class.java)
-                    val pendingIntent = PendingIntent.getActivity(
-                        context,
-                        0,
-                        intent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                    )
-                    views.setOnClickPendingIntent(R.id.widget_root, pendingIntent)
-
-                    appWidgetManager.updateAppWidget(appWidgetId, views)
-                } catch (_: Exception) {
+        // 2. Reticolo meridiani e paralleli
+        val gridColor = Color.White.copy(alpha = 0.07f)
+        for (lat in -60..60 step 30) {
+            var prev: Triple<Float, Float, Float>? = null
+            for (lon in -180..180 step 5) {
+                val curr = project(lat.toFloat(), lon.toFloat())
+                if (prev != null && prev.third > 0f && curr.third > 0f) {
+                    drawLine(gridColor, Offset(prev.first, prev.second), Offset(curr.first, curr.second), 1f)
                 }
+                prev = curr
             }
         }
-
-        private fun loadCountries(context: Context): List<CountryPolygons> {
-            cachedCountries?.let { return it }
-            return synchronized(this) {
-                cachedCountries?.let { return it }
-                val jsonString = context.assets.open("countries.json")
-                    .bufferedReader()
-                    .use { it.readText() }
-
-                val rootArray = JSONArray(jsonString)
-                val result = ArrayList<CountryPolygons>(rootArray.length())
-
-                for (i in 0 until rootArray.length()) {
-                    val countryObj = rootArray.getJSONObject(i)
-                    val iso = countryObj.optString("iso", "").trim().uppercase(Locale.ROOT)
-                    val polysArray = countryObj.optJSONArray("polys") ?: continue
-                    val polyList = ArrayList<FloatArray>(polysArray.length())
-
-                    for (p in 0 until polysArray.length()) {
-                        val ring = polysArray.getJSONArray(p)
-                        val coords = FloatArray(ring.length() * 2)
-                        for (pt in 0 until ring.length()) {
-                            val pair = ring.getJSONArray(pt)
-                            coords[pt * 2] = pair.getDouble(0).toFloat()
-                            coords[pt * 2 + 1] = pair.getDouble(1).toFloat()
-                        }
-                        if (coords.size >= 6) {
-                            polyList.add(coords)
-                        }
-                    }
-                    result.add(CountryPolygons(iso = iso, polygons = polyList))
+        for (lon in -180 until 180 step 30) {
+            var prev: Triple<Float, Float, Float>? = null
+            for (lat in -90..90 step 5) {
+                val curr = project(lat.toFloat(), lon.toFloat())
+                if (prev != null && prev.third > 0f && curr.third > 0f) {
+                    drawLine(gridColor, Offset(prev.first, prev.second), Offset(curr.first, curr.second), 1f)
                 }
-
-                cachedCountries = result
-                result
+                prev = curr
             }
         }
 
-        private fun creaBitmapGlobo3D(
-            context: Context,
-            size: Int,
-            visitedIsoCodes: Set<String>
-        ): Bitmap {
-            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            val cx = size / 2f
-            val cy = size / 2f
-            val radius = size * 0.42f
+        // 3. Poligoni dei paesi (Passata 1: riempimenti, Passata 2: confini)
+        val unvisitedPaths = ArrayList<Path>()
+        val visitedItems = ArrayList<Pair<Path, Color>>()
 
-            // 1. Alone atmosferico esterno
-            val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = RadialGradient(
-                    cx, cy, radius * 1.18f,
-                    intArrayOf(Color.argb(90, 56, 189, 248), Color.TRANSPARENT),
-                    floatArrayOf(0.75f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-            }
-            canvas.drawCircle(cx, cy, radius * 1.18f, glowPaint)
-
-            // 2. Sfera oceano con ombreggiatura 3D
-            val spherePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = RadialGradient(
-                    cx - radius * 0.3f, cy - radius * 0.3f, radius * 1.35f,
-                    intArrayOf(
-                        Color.parseColor("#1D4ED8"),
-                        Color.parseColor("#0F294A"),
-                        Color.parseColor("#060D1A")
-                    ),
-                    floatArrayOf(0f, 0.6f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-            }
-            canvas.drawCircle(cx, cy, radius, spherePaint)
-
-            canvas.save()
-            val sphereClip = Path().apply {
-                addCircle(cx, cy, radius, Path.Direction.CW)
-            }
-            canvas.clipPath(sphereClip)
-
-            val tilt = Math.toRadians(22.0)
-            val cosTilt = cos(tilt)
-            val sinTilt = sin(tilt)
-            val centerLon = 10.0
-
-            fun project(latDeg: Double, lonDeg: Double): FloatArray? {
-                val lat = Math.toRadians(latDeg)
-                val lon = Math.toRadians(lonDeg - centerLon)
-                val cosLat = cos(lat)
-                val x = cosLat * sin(lon)
-                val y0 = sin(lat)
-                val z0 = cosLat * cos(lon)
-                val y = y0 * cosTilt - z0 * sinTilt
-                val z = y0 * sinTilt + z0 * cosTilt
-                if (z < 0.0) return null
-                return floatArrayOf(
-                    (cx + x * radius).toFloat(),
-                    (cy - y * radius).toFloat()
-                )
+        for (country in countries) {
+            val isVisited = country.iso in paesiVisitati
+            val fillColor = if (isVisited) {
+                if (mappaCaloreAttiva) {
+                    colorePerVoto(votiPaesi[country.iso])
+                } else {
+                    Color(0xFF10B981)
+                }
+            } else {
+                Color(0xFF1E293B)
             }
 
-            // 3. Reticolo 3D di meridiani e paralleli
-            val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(48, 56, 189, 248)
-                style = Paint.Style.STROKE
-                strokeWidth = 1.4f
-            }
-
-            for (lat in -60..60 step 30) {
-                val path = Path()
+            for (ring in country.polygons) {
+                val polyPath = Path()
                 var started = false
-                for (lon in -180..180 step 5) {
-                    val pt = project(lat.toDouble(), lon.toDouble())
-                    if (pt != null) {
-                        if (!started) {
-                            path.moveTo(pt[0], pt[1])
-                            started = true
-                        } else {
-                            path.lineTo(pt[0], pt[1])
-                        }
+                var visibleCount = 0
+                for ((lon, lat) in ring) {
+                    val (px, py, z) = project(lat, lon)
+                    if (z > -0.05f) visibleCount++
+                    if (!started) {
+                        polyPath.moveTo(px, py)
+                        started = true
                     } else {
-                        started = false
+                        polyPath.lineTo(px, py)
                     }
                 }
-                canvas.drawPath(path, gridPaint)
-            }
-
-            for (lon in -150..180 step 30) {
-                val path = Path()
-                var started = false
-                for (lat in -90..90 step 5) {
-                    val pt = project(lat.toDouble(), lon.toDouble())
-                    if (pt != null) {
-                        if (!started) {
-                            path.moveTo(pt[0], pt[1])
-                            started = true
-                        } else {
-                            path.lineTo(pt[0], pt[1])
-                        }
+                if (visibleCount > 1) {
+                    polyPath.close()
+                    if (isVisited) {
+                        visitedItems.add(Pair(polyPath, fillColor))
                     } else {
-                        started = false
+                        unvisitedPaths.add(polyPath)
                     }
                 }
-                canvas.drawPath(path, gridPaint)
             }
-
-            // 4. Continenti e Paesi
-            val landFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#1E3A5F")
-                style = Paint.Style.FILL
-            }
-            val visitedFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#10B981")
-                style = Paint.Style.FILL
-            }
-            val landStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(140, 125, 211, 252)
-                style = Paint.Style.STROKE
-                strokeWidth = 0.9f
-            }
-
-            val countries = try {
-                loadCountries(context)
-            } catch (_: Exception) {
-                emptyList()
-            }
-
-            val countryPath = Path()
-            for (country in countries) {
-                val isVisited = visitedIsoCodes.contains(country.iso)
-                val fillPaint = if (isVisited) visitedFillPaint else landFillPaint
-
-                for (coords in country.polygons) {
-                    val numPoints = coords.size / 2
-                    var hasVisiblePoint = false
-
-                    for (i in 0 until numPoints) {
-                        val lon = Math.toRadians(coords[i * 2].toDouble() - centerLon)
-                        val lat = Math.toRadians(coords[i * 2 + 1].toDouble())
-                        val y0 = sin(lat)
-                        val z0 = cos(lat) * cos(lon)
-                        val z = y0 * sinTilt + z0 * cosTilt
-                        if (z >= 0.0) {
-                            hasVisiblePoint = true
-                            break
-                        }
-                    }
-                    if (!hasVisiblePoint) continue
-
-                    countryPath.reset()
-                    for (i in 0 until numPoints) {
-                        val lon = Math.toRadians(coords[i * 2].toDouble() - centerLon)
-                        val lat = Math.toRadians(coords[i * 2 + 1].toDouble())
-                        val cosLat = cos(lat)
-                        var x = cosLat * sin(lon)
-                        val y0 = sin(lat)
-                        val z0 = cosLat * cos(lon)
-                        var y = y0 * cosTilt - z0 * sinTilt
-                        val z = y0 * sinTilt + z0 * cosTilt
-
-                        if (z < 0.0) {
-                            val d = hypot(x, y)
-                            if (d > 1e-6) {
-                                x /= d
-                                y /= d
-                            }
-                        }
-
-                        val px = (cx + x * radius).toFloat()
-                        val py = (cy - y * radius).toFloat()
-                        if (i == 0) countryPath.moveTo(px, py) else countryPath.lineTo(px, py)
-                    }
-                    countryPath.close()
-
-                    canvas.drawPath(countryPath, fillPaint)
-                    canvas.drawPath(countryPath, landStrokePaint)
-                }
-            }
-
-            canvas.restore()
-
-            // 5. Bordo luminoso della sfera
-            val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(140, 56, 189, 248)
-                style = Paint.Style.STROKE
-                strokeWidth = 2.2f
-            }
-            canvas.drawCircle(cx, cy, radius, rimPaint)
-
-            return bitmap
         }
+
+        // Passata 1: disegna tutti i riempimenti
+        for (polyPath in unvisitedPaths) {
+            drawPath(polyPath, color = Color(0xFF1E293B))
+        }
+        for ((polyPath, fillColor) in visitedItems) {
+            drawPath(polyPath, color = fillColor)
+        }
+
+        // Passata 2: disegna tutti i confini sopra i riempimenti
+        val unvisitedStroke = Stroke(width = 1.1f, join = StrokeJoin.Round)
+        val visitedStroke = Stroke(width = 1.5f, join = StrokeJoin.Round)
+
+        for (polyPath in unvisitedPaths) {
+            drawPath(polyPath, color = Color(0xFF475569), style = unvisitedStroke)
+        }
+        for ((polyPath, _) in visitedItems) {
+            drawPath(
+                polyPath,
+                color = Color(0xFF0A1628).copy(alpha = 0.85f),
+                style = visitedStroke
+            )
+        }
+
+        // 4. Bordo esterno del globo
+        drawCircle(
+            color = Color(0xFF38BDF8).copy(alpha = 0.35f),
+            radius = radius,
+            center = Offset(cx, cy),
+            style = Stroke(width = 2.5f)
+        )
+
+        // 5. Pin luminosi sulle città visitate
+        for (citta in cittaVisitate) {
+            val (px, py, z) = project(citta.latitudine.toFloat(), citta.longitudine.toFloat())
+            if (z > 0.05f) {
+                drawCircle(
+                    color = Color(0xFFF59E0B).copy(alpha = 0.35f),
+                    radius = 12f,
+                    center = Offset(px, py)
+                )
+                drawCircle(
+                    color = Color(0xFFFBBF24),
+                    radius = 5f,
+                    center = Offset(px, py)
+                )
+            }
+        }
+    }
+}
+
+private fun colorePerVoto(voto: Int?): Color {
+    return when (voto) {
+        1 -> Color(0xFFEF4444) // Rosso (1 stella)
+        2 -> Color(0xFFF97316) // Arancione (2 stelle)
+        3 -> Color(0xFFEAB308) // Giallo (3 stelle)
+        4 -> Color(0xFF22C55E) // Verde chiaro (4 stelle)
+        5 -> Color(0xFF10B981) // Smeraldo intenso (5 stelle)
+        else -> Color(0xFF38BDF8) // Azzurro (visitato senza voto)
     }
 }
